@@ -40,13 +40,13 @@
 - `UNAUTHORIZED`: 未登入、Token 缺失、Token 無效或過期
 - `FORBIDDEN`: 已登入但權限不足，或帳號被停用
 - `TOO_MANY_REQUESTS`: 登入來源 IP 超過速率限制（HTTP 429）
-- `ACCOUNT_LOCKED`: 登入失敗達到上限，帳號暫時鎖定
+- `ACCOUNT_LOCKED`: 登入失敗達到上限，該來源暫時無法登入此帳號
 - `CSRF_FAILED`: 寫入請求缺少或帶有不相符的 CSRF token
 - `NOT_FOUND`: 查無資料
 - `CONFLICT`: 唯一值衝突（例如 email / role name 重複）
 - `INTERNAL_ERROR`: 伺服器內部錯誤
 
-登入端點另有兩層保護：Cloudflare Rate Limiting 依來源 IP 每 60 秒最多 5 次，超過限制回傳 HTTP 429 與 `TOO_MANY_REQUESTS`；同一個啟用中的帳號連續登入失敗 5 次後鎖定 15 分鐘，鎖定期間回傳 HTTP 423 與 `ACCOUNT_LOCKED`。
+登入端點另有兩層保護：Cloudflare Rate Limiting 依來源 IP 每 60 秒最多 5 次，超過限制回傳 HTTP 429 與 `TOO_MANY_REQUESTS`；同一來源對同一個啟用中的帳號連續登入失敗 5 次後，該來源鎖定 15 分鐘，鎖定期間回傳 HTTP 423 與 `ACCOUNT_LOCKED`，其他來源不受影響。來源以 IP 計算，IPv6 取 /64 網段。
 
 ## 3. 認證與授權
 
@@ -377,7 +377,7 @@ Request body:
 
 - `400 BAD_REQUEST`: 缺少 email 或 password
 - `401 UNAUTHORIZED`: 帳號或密碼錯誤
-- `423 ACCOUNT_LOCKED`: 帳號已鎖定，訊息包含剩餘鎖定分鐘數
+- `423 ACCOUNT_LOCKED`: 此來源對該帳號的登入已鎖定，訊息包含剩餘鎖定分鐘數
 - `500 INTERNAL_ERROR`: 系統錯誤
 - `429 TOO_MANY_REQUESTS`: 短時間內登入嘗試過多
 
@@ -1427,7 +1427,7 @@ Request Body:
   ],
   "experience": [
     {
-      "company": "向上國際科技股份有限公司",
+      "company": "公司名暫不公開",
       "title": "實習生",
       "startDate": "2023/09",
       "endDate": "2026/09",

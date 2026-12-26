@@ -24,6 +24,7 @@
 portfolio-backend/
 ├── docs/                                  # API 規格與資料定義文件
 │   └── API_SPEC.md                       # 後端路由、請求/回應範例與錯誤碼說明
+├── migrations/                            # 既有 D1 資料庫的升級 SQL
 ├── scripts/                               # 開發輔助腳本
 │   └── gen-seed-user.mjs                 # 產生管理員種子帳號雜湊與 SQL
 ├── src/                                   # Worker 專案主程式碼
@@ -67,6 +68,7 @@ portfolio-backend/
 │   ├── utils/                             # 共用工具函式
 │   │   ├── crypto.ts                      # 密碼與雜湊工具
 │   │   ├── logger.ts                      # 統一錯誤記錄
+│   │   ├── loginSource.ts                 # 登入限流與鎖定共用的來源識別
 │   │   ├── response.ts                    # 統一成功/錯誤回應
 │   │   └── safeJsonParse.ts               # 安全 JSON 解析
 │   ├── index.ts                           # Hono app 入口與全域 CORS 設定
@@ -95,7 +97,7 @@ portfolio-backend/
 - 公開文章列表與 slug 查詢
 - 圖片上傳至 R2 與公開圖片讀取端點
 - RBAC 權限 guard
-- 登入安全防護：來源 IP 速率限制與帳號鎖定
+- 登入安全防護：來源 IP 速率限制與登入鎖定
 - 統一 API 回應格式、CORS 與 CSRF 設定
 
 ## 本機開發
@@ -177,11 +179,23 @@ npm run deploy
 
 後續版本若修改資料表，請新增可重複追蹤的 migration SQL，並先在本機 D1 驗證，再執行遠端 D1 指令。不要直接覆蓋既有資料庫。
 
+既有資料庫升級到含 `login_attempts` 的版本時，**必須先執行 migration 再部署**，否則登入會回傳 500。推送到 `main` 會自動部署，因此正式環境要在推送前執行。先在本機驗證：
+
+```bash
+npx wrangler d1 execute portfolio-db --local --file=./migrations/0001_add_login_attempts.sql
+```
+
+確認無誤後再套用到正式環境：
+
+```bash
+npx wrangler d1 execute portfolio-db --remote --file=./migrations/0001_add_login_attempts.sql
+```
+
 ### 登入安全防護
 
-- **來源 IP 速率限制**：`POST /api/auth/login` 使用 Cloudflare Rate Limiting binding，依 `cf-connecting-ip` 辨識來源 IP，每個 IP 每 60 秒最多 5 次；超過限制回傳 HTTP `429` 與 `TOO_MANY_REQUESTS`。無法取得來源 IP 時使用 `unknown-ip` 作為 key。
-- **帳號鎖定**：同一個啟用中的帳號連續登入失敗 5 次後鎖定 15 分鐘。鎖定期間回傳 HTTP `423`、錯誤碼 `ACCOUNT_LOCKED` 與剩餘分鐘數；成功登入會將失敗次數與鎖定狀態重置。
-- **資料欄位**：帳號鎖定狀態儲存在 `users.failed_login_attempts` 與 `users.locked_until`。停用帳號或不存在的 email 會回傳一般 `401 UNAUTHORIZED`，不會建立帳號鎖定計數。
+- **來源 IP 速率限制**：`POST /api/auth/login` 使用 Cloudflare Rate Limiting binding，依 `cf-connecting-ip` 辨識來源 IP（IPv6 取 /64 網段），每個來源每 60 秒最多 5 次；超過限制回傳 HTTP `429` 與 `TOO_MANY_REQUESTS`。無法取得來源 IP 時使用 `unknown-ip` 作為 key。
+- **登入鎖定**：同一來源對同一個啟用中的帳號連續登入失敗 5 次後，該來源鎖定 15 分鐘；其他來源仍可登入，避免他人故意輸錯密碼把帳號擁有者鎖在外面。鎖定期間回傳 HTTP `423`、錯誤碼 `ACCOUNT_LOCKED` 與剩餘分鐘數；鎖定到期或成功登入後重新計數。
+- **資料表**：失敗紀錄儲存在 `login_attempts`；`users.failed_login_attempts` 與 `users.locked_until` 已不再使用。停用帳號或不存在的 email 會回傳一般 `401 UNAUTHORIZED`，不會建立失敗紀錄。
 
 正式環境仍應在 Cloudflare Dashboard 確認 Rate Limiting binding、WAF 與告警設定。
 

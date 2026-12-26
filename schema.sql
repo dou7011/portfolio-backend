@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS users (
     locked_until INTEGER
 );
 
+-- 登入失敗紀錄表 (以帳號 + 來源計算，取代 users 的 failed_login_attempts / locked_until)
+CREATE TABLE IF NOT EXISTS login_attempts (
+    user_id INTEGER NOT NULL,
+    source TEXT NOT NULL,                     -- 來源 IP；IPv6 取 /64 網段
+    failed_count INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,              -- Unix 秒；到期後重新計數
+    PRIMARY KEY (user_id, source),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 -- 角色表
 CREATE TABLE IF NOT EXISTS roles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

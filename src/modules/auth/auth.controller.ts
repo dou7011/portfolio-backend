@@ -5,6 +5,7 @@ import type { AppEnv } from '../../types'
 import { logger } from '../../utils/logger'
 import { fail, ok } from '../../utils/response'
 import { parseJsonBody } from '../../utils/parseJsonBody'
+import { getLoginSource } from '../../utils/loginSource'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 
 /**
@@ -25,11 +26,8 @@ export const loginController = async (c: Context<AppEnv>) => {
   try {
     const { token, maxAge } = await loginUserService(
       c.env.DB,
-      c.env.JWT_SECRET,
-      c.env.JWT_ISSUER,
-      c.env.JWT_AUDIENCE,
-      email,
-      password
+      { secret: c.env.JWT_SECRET, issuer: c.env.JWT_ISSUER, audience: c.env.JWT_AUDIENCE },
+      { email, password, source: getLoginSource(c.req.header('cf-connecting-ip')) }
     )
     const isSecure = new URL(c.req.url).protocol === 'https:'
     const sameSite = isSecure ? 'None' : 'Lax'
@@ -57,8 +55,8 @@ export const loginController = async (c: Context<AppEnv>) => {
     if (typeof error.message === 'string' && error.message.startsWith('ACCOUNT_LOCKED:')) {
       const remainMinutes = Number(error.message.split(':')[1])
       const message = Number.isFinite(remainMinutes)
-        ? `帳號已鎖定，請在 ${remainMinutes} 分鐘後再試`
-        : '帳號已鎖定，請稍後再試'
+        ? `登入失敗次數過多，請在 ${remainMinutes} 分鐘後再試`
+        : '登入失敗次數過多，請稍後再試'
       return fail(c, 423, 'ACCOUNT_LOCKED', message)
     }
     return fail(c, 500, 'INTERNAL_ERROR', '系統錯誤，請稍後再試')
