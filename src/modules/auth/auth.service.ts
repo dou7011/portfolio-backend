@@ -7,6 +7,9 @@ import { verifyPassword } from '../../utils/crypto'
 const MAX_FAILED_ATTEMPTS = 5;        // 同一來源對同一帳號允許連續錯誤 5 次
 const LOCKOUT_DURATION_SECONDS = 900; // 鎖定 15 分鐘 (900秒)
 
+// 登入效期從登入當下起算，避免固定時刻失效而中斷編輯
+const SESSION_DURATION_SECONDS = 12 * 60 * 60;
+
 interface JwtConfig {
   secret: string
   issuer: string
@@ -85,14 +88,7 @@ export const loginUserService = async (
   }
 
   // 5. 簽發 JWT
-  const nowMs = Date.now()
-  const nowSec = Math.floor(nowMs / 1000)
-  const twTimeMs = nowMs + (8 * 60 * 60 * 1000)
-  const twDate = new Date(twTimeMs)
-  twDate.setUTCHours(24, 0, 0, 0)
-  
-  const exp = Math.floor((twDate.getTime() - (8 * 60 * 60 * 1000)) / 1000)
-  const maxAge = Math.max(exp - nowSec, 1) // 確保至少大於 0 秒
+  const nowSec = Math.floor(Date.now() / 1000)
 
   const payload = {
     iss: jwt.issuer,
@@ -100,11 +96,11 @@ export const loginUserService = async (
     iat: nowSec,
     nbf: nowSec,
     jti: crypto.randomUUID(),
-    exp,
+    exp: nowSec + SESSION_DURATION_SECONDS,
     id: Number(user.id),
     email: user.email,
   }
 
   const token = await sign(payload, jwt.secret, 'HS256')
-  return { token, maxAge }
+  return { token, maxAge: SESSION_DURATION_SECONDS }
 }

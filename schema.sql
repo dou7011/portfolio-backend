@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS articles (
     demo_url VARCHAR(255),                    -- 實際運作的網站連結 (選填)
     view_count INTEGER DEFAULT 0,             -- 瀏覽次數 (可用於熱門文章排序)
     is_published BOOLEAN DEFAULT 0,           -- 狀態：0 (草稿), 1 (已發布)
-    published_at DATETIME,                    -- 發布時間
+    published_at DATETIME,                    -- 發布時間，UTC，固定為 YYYY-MM-DDTHH:MM:SS.sssZ
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );

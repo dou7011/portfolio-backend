@@ -43,7 +43,7 @@
 - `ACCOUNT_LOCKED`: 登入失敗達到上限，該來源暫時無法登入此帳號
 - `CSRF_FAILED`: 寫入請求缺少或帶有不相符的 CSRF token
 - `NOT_FOUND`: 查無資料
-- `CONFLICT`: 唯一值衝突（例如 email / role name 重複）
+- `CONFLICT`: 和現有資料衝突（例如 email / role name 重複），或變更會移除自己或最後一位管理員的管理權限
 - `INTERNAL_ERROR`: 伺服器內部錯誤
 
 登入端點另有兩層保護：Cloudflare Rate Limiting 依來源 IP 每 60 秒最多 5 次，超過限制回傳 HTTP 429 與 `TOO_MANY_REQUESTS`；同一來源對同一個啟用中的帳號連續登入失敗 5 次後，該來源鎖定 15 分鐘，鎖定期間回傳 HTTP 423 與 `ACCOUNT_LOCKED`，其他來源不受影響。來源以 IP 計算，IPv6 取 /64 網段。
@@ -52,11 +52,11 @@
 
 ### 3.1 Cookie 認證
 
-登入成功後，後端會設定兩個 cookie，效期皆為 8 小時。HTTPS 使用 `Secure; SameSite=None`，HTTP 本機開發使用 `SameSite=Lax`；`portfolio_auth` 設為 HttpOnly，`portfolio_csrf` 可由前端讀取：
+登入成功後，後端會設定兩個 cookie，效期皆為登入後 12 小時。HTTPS 使用 `Secure; SameSite=None`，HTTP 本機開發使用 `SameSite=Lax`；`portfolio_auth` 設為 HttpOnly，`portfolio_csrf` 可由前端讀取：
 
 ```http
-Set-Cookie: portfolio_auth=<jwt>; HttpOnly; Path=/; Max-Age=28800
-Set-Cookie: portfolio_csrf=<random-value>; Path=/; Max-Age=28800
+Set-Cookie: portfolio_auth=<jwt>; HttpOnly; Path=/; Max-Age=43200
+Set-Cookie: portfolio_csrf=<random-value>; Path=/; Max-Age=43200
 ```
 
 所有受保護的 API 都由瀏覽器自動帶上 `portfolio_auth`。前端不應讀取 JWT、將 JWT 存入 `localStorage`，或自行建立 `Authorization` header。
@@ -270,9 +270,9 @@ X-CSRF-Token: <portfolio_csrf cookie value>
   "demo_url": "https://demo.com/...",
   "view_count": 100,
   "is_published": 1,
-  "published_at": "2026-01-01T00:00:00Z",
-  "created_at": "2026-01-01T00:00:00Z",
-  "updated_at": "2026-01-01T00:00:00Z",
+  "published_at": "2026-01-01T00:00:00.000Z",
+  "created_at": "2026-01-01 00:00:00",
+  "updated_at": "2026-01-01 00:00:00",
   "galleryImages": [
     {
       "url": "https://example.com/screenshots/dashboard.png",
@@ -283,7 +283,7 @@ X-CSRF-Token: <portfolio_csrf cookie value>
 }
 ```
 
-注意：request 的 `is_published` 必須是 boolean；response 的 SQLite 整數欄位以 `0` 或 `1` 回傳，`id` 為數字。單篇查詢另外包含 `galleryImages`。時間欄位格式依寫入路徑與 SQLite/D1 回傳而異，不保證一定帶有 `T` 與 `Z`；列表項目不包含 `content`、`created_at` 或 `updated_at`。
+注意：request 的 `is_published` 必須是 boolean；response 的 SQLite 整數欄位以 `0` 或 `1` 回傳，`id` 為數字。單篇查詢另外包含 `galleryImages`。`published_at` 一律為 UTC 的 `YYYY-MM-DDTHH:MM:SS.sssZ`，草稿為 `null`；`created_at` 與 `updated_at` 為 SQLite 的 `YYYY-MM-DD HH:MM:SS`（UTC）；列表項目不包含 `content`、`created_at` 或 `updated_at`。
 
 ### 6.7 Pagination & Aggregations
 
@@ -702,6 +702,7 @@ Request body:
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
 - `404 NOT_FOUND`: 查無使用者
+- `409 CONFLICT`: 停用自己、移除自己的管理權限，或變更後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ### 10.5 DELETE /api/users/:id
@@ -724,6 +725,7 @@ Request body:
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
 - `404 NOT_FOUND`: 查無使用者
+- `409 CONFLICT`: 刪除自己目前登入的帳號，或刪除後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ## 11. E. Roles
@@ -857,6 +859,7 @@ Request body:
 - `403 FORBIDDEN`
 - `404 NOT_FOUND`: 查無角色
 - `409 CONFLICT`: 名稱與其他角色衝突
+- `409 CONFLICT`: 變更會移除自己的管理權限，或變更後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ### 11.5 DELETE /api/roles/:id
@@ -879,6 +882,7 @@ Request body:
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
 - `404 NOT_FOUND`: 查無角色
+- `409 CONFLICT`: 刪除會移除自己的管理權限，或刪除後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ## 12. G. Articles
@@ -896,17 +900,18 @@ Query Parameters:
 - `pageSize`: 可選，每頁文章數，預設 `10`，範圍 `1` 至 `100`
 - `type`: 可選，文章類型過濾 (例如：`blog`, `project`)
 - `tag`: 可選，標籤名稱過濾 (例如：`Frontend`, `Vue.js`)
-- `is_published`: 可選，發布狀態，可使用 `0`、`1`、`false`、`true`（也就是對應的字串 `'0'`、`'1'`、`'false'`、`'true'`）
-- `startTime`: 可選，發布時間下限（含），ISO 8601 格式，例如 `2026-01-01T00:00:00Z`
+- `is_published`: 可選，發布狀態，可使用 `0`、`1`、`false`、`true` 或 `all`（已發布與草稿）
+- `startTime`: 可選，發布時間下限（含），ISO 8601 格式，可帶時區，例如 `2026-01-01T00:00:00Z`、`2026-01-01T00:00:00+08:00`
 - `endTime`: 可選，發布時間上限（含），ISO 8601 格式，例如 `2026-12-31T23:59:59Z`
 
-未登入或沒有 `articles:write` 權限時，`is_published` 固定為 `1`，不會驗證該參數；具備權限時可使用 `is_published=0` 查詢草稿或 `is_published=1` 查詢已發布，省略時預設為 `1`。有權限且傳入其他值會回傳 `400 BAD_REQUEST`。其他 query 參數採寬鬆解析：`type` 沒有固定值域；`tag` 透過 `article_tags`/`tags` 關聯表精確比對標籤名稱（區分大小寫，非 LIKE 模糊比對）；`page`、`pageSize` 以整數前綴解析，請傳入有效正整數，非數字值沒有明確的 `400` 驗證。
+未登入或沒有 `articles:write` 權限時，`is_published` 固定為 `1`，不會驗證該參數；具備權限時可使用 `is_published=0` 查詢草稿、`is_published=1` 查詢已發布或 `is_published=all` 查詢全部，省略時預設為 `1`。結果依發布時間由新到舊排序；包含草稿時，尚未發布的文章排在最前面。有權限且傳入其他值會回傳 `400 BAD_REQUEST`。其他 query 參數採寬鬆解析：`type` 沒有固定值域；`tag` 透過 `article_tags`/`tags` 關聯表精確比對標籤名稱（區分大小寫，非 LIKE 模糊比對）；`page`、`pageSize` 以整數前綴解析，請傳入有效正整數，非數字值沒有明確的 `400` 驗證。
 
 沒有 cookie 時可匿名查詢已發布內容；若帶有無效或過期 cookie，optional auth 會回傳 `401 UNAUTHORIZED`，不會降級成匿名請求。
 
 範例：
 - `GET /api/articles?page=1&pageSize=10&type=blog&tag=Vue.js`
 - `GET /api/articles?is_published=false`（需具備 `articles:write` 才能查詢草稿）
+- `GET /api/articles?is_published=all`（需具備 `articles:write` 才會包含草稿）
 - `GET /api/articles?startTime=2026-01-01T00:00:00Z&endTime=2026-12-31T23:59:59Z`
 
 成功回應 `200 OK`：
@@ -926,7 +931,7 @@ Query Parameters:
         "tags": ["Frontend", "Vue.js"],
         "view_count": 100,
         "is_published": 1,
-        "published_at": "2026-01-01T00:00:00Z"
+        "published_at": "2026-01-01T00:00:00.000Z"
       }
     ],
     "pagination": {
@@ -1002,9 +1007,9 @@ Path Params:
     "demo_url": "https://demo.com/...",
     "view_count": 100,
     "is_published": 1,
-    "published_at": "2026-01-01T00:00:00Z",
-    "created_at": "2026-01-01T00:00:00Z",
-    "updated_at": "2026-01-01T00:00:00Z",
+    "published_at": "2026-01-01T00:00:00.000Z",
+    "created_at": "2026-01-01 00:00:00",
+    "updated_at": "2026-01-01 00:00:00",
     "galleryImages": [
       {
         "url": "https://example.com/screenshots/dashboard.png",
@@ -1094,7 +1099,7 @@ Request body：
       }
     ],
     "is_published": 1,
-    "created_at": "2026-01-01T00:00:00Z"
+    "created_at": "2026-01-01 00:00:00"
   }
 }
 ```
@@ -1166,9 +1171,9 @@ Request body：
       }
     ],
     "is_published": 1,
-    "published_at": "2026-01-01T12:00:00Z",
-    "created_at": "2026-01-01T00:00:00Z",
-    "updated_at": "2026-01-01T12:00:00Z"
+    "published_at": "2026-01-01T12:00:00.000Z",
+    "created_at": "2026-01-01 00:00:00",
+    "updated_at": "2026-01-01 12:00:00"
   }
 }
 ```
@@ -1634,6 +1639,7 @@ Request Body:
 - `400 BAD_REQUEST`: 缺少 `id` 或 `isActive`
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
+- `409 CONFLICT`: 停用自己、移除自己的管理權限，或變更後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 #### DELETE /api/users/:id
@@ -1663,6 +1669,7 @@ Path Params:
 - `400 BAD_REQUEST`: 缺少 `id`
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
+- `409 CONFLICT`: 刪除自己目前登入的帳號，或刪除後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ### 6.5 Roles
@@ -1813,6 +1820,7 @@ Request Body:
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
 - `409 CONFLICT`: 名稱與其他角色衝突
+- `409 CONFLICT`: 變更會移除自己的管理權限，或變更後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 #### DELETE /api/roles/:id
@@ -1842,6 +1850,7 @@ Path Params:
 - `400 BAD_REQUEST`: 缺少 `id`
 - `401 UNAUTHORIZED`
 - `403 FORBIDDEN`
+- `409 CONFLICT`: 刪除會移除自己的管理權限，或刪除後沒有任何啟用中的管理員
 - `500 INTERNAL_ERROR`
 
 ### 6.6 Permissions

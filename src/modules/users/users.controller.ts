@@ -1,7 +1,8 @@
 // Users 控制器，負責接收使用者管理相關的 HTTP 請求並輸出標準化回應。
 import { Context } from 'hono'
 import { getAllUsersService, getUserByIdService, createUserService, updateUserService, deleteUserService } from './users.service'
-import type { DbBindings } from '../../types'
+import type { AppEnv } from '../../types'
+import { failAdminChange } from '../../utils/adminGuard'
 import { logger } from '../../utils/logger'
 import { fail, ok, created } from '../../utils/response'
 import { parseJsonBody } from '../../utils/parseJsonBody'
@@ -9,7 +10,7 @@ import { parseJsonBody } from '../../utils/parseJsonBody'
 /**
  * 處理讀取使用者列表的 HTTP 請求與回應。
  */
-export const getUsersController = async (c: Context<{ Bindings: DbBindings }>) => {
+export const getUsersController = async (c: Context<AppEnv>) => {
   try {
     const formattedUsers = await getAllUsersService(c.env.DB)
     return ok(c, { data: formattedUsers })
@@ -22,7 +23,7 @@ export const getUsersController = async (c: Context<{ Bindings: DbBindings }>) =
 /**
  * 處理讀取單一使用者的 HTTP 請求與回應。
  */
-export const getUserController = async (c: Context<{ Bindings: DbBindings }>) => {
+export const getUserController = async (c: Context<AppEnv>) => {
   const userId = c.req.param('id')
   if (!userId) {
     return fail(c, 400, 'BAD_REQUEST', '請提供使用者 ID')
@@ -43,7 +44,7 @@ export const getUserController = async (c: Context<{ Bindings: DbBindings }>) =>
 /**
  * 處理建立使用者與角色指派的 HTTP 請求與回應。
  */
-export const createUserController = async (c: Context<{ Bindings: DbBindings }>) => {
+export const createUserController = async (c: Context<AppEnv>) => {
   const body = await parseJsonBody<{ email?: string; password?: string; isActive?: number; roleIds?: number[] }>(c)
   if (!body) {
     return fail(c, 400, 'BAD_REQUEST', '請提供有效的 JSON 請求內容')
@@ -71,7 +72,7 @@ export const createUserController = async (c: Context<{ Bindings: DbBindings }>)
 /**
  * 處理編輯使用者與角色指派的 HTTP 請求與回應。
  */
-export const updateUserController = async (c: Context<{ Bindings: DbBindings }>) => {
+export const updateUserController = async (c: Context<AppEnv>) => {
   const userId = c.req.param('id')
   if (!userId) return fail(c, 400, 'BAD_REQUEST', '請提供使用者 ID')
 
@@ -86,35 +87,47 @@ export const updateUserController = async (c: Context<{ Bindings: DbBindings }>)
     return fail(c, 400, 'BAD_REQUEST', '欄位格式錯誤：isActive 只能為 0 或 1，密碼至少 8 碼，roleIds 需為正整數陣列')
   }
 
+  const actor = c.get('user')
+  if (Number(userId) === actor.id && body.isActive === 0) {
+    return fail(c, 409, 'CONFLICT', '不能停用自己目前登入的帳號')
+  }
+
   try {
-    const updated = await updateUserService(c.env.DB, userId, body.isActive, body.password, body.roleIds)
+    const updated = await updateUserService(c.env.DB, actor, userId, {
+      isActive: body.isActive,
+      password: body.password,
+      roleIds: body.roleIds,
+    })
     if (!updated) {
       return fail(c, 404, 'NOT_FOUND', '找不到對應的使用者')
     }
     return ok(c, { message: '使用者與角色更新成功！' })
   } catch (error: unknown) {
-    logger.error('updateUserController', error)
-    return fail(c, 500, 'INTERNAL_ERROR', '更新失敗')
+    return failAdminChange(c, 'updateUserController', error, '更新失敗')
   }
 }
 
 /**
  * 處理移除使用者的 HTTP 請求與回應。
  */
-export const deleteUserController = async (c: Context<{ Bindings: DbBindings }>) => {
+export const deleteUserController = async (c: Context<AppEnv>) => {
   const userId = c.req.param('id')
   if (!userId) {
     return fail(c, 400, 'BAD_REQUEST', '請提供有效的使用者 ID')
   }
 
+  const actor = c.get('user')
+  if (Number(userId) === actor.id) {
+    return fail(c, 409, 'CONFLICT', '不能刪除自己目前登入的帳號')
+  }
+
   try {
-    const deleted = await deleteUserService(c.env.DB, userId)
+    const deleted = await deleteUserService(c.env.DB, actor, userId)
     if (!deleted) {
       return fail(c, 404, 'NOT_FOUND', '找不到對應的使用者')
     }
     return ok(c, { message: '使用者已成功移除！' })
   } catch (error: unknown) {
-    logger.error('deleteUserController', error)
-    return fail(c, 500, 'INTERNAL_ERROR', '移除失敗')
+    return failAdminChange(c, 'deleteUserController', error, '移除失敗')
   }
 }

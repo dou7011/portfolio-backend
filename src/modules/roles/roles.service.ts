@@ -1,5 +1,7 @@
 // Roles 服務，負責角色與權限關聯的建立、更新與查詢。
 import type { D1Database } from '@cloudflare/workers-types'
+import type { AuthUser } from '../../types'
+import { batchKeepingAdmin } from '../../utils/adminGuard'
 import { safeJsonParse } from '../../utils/safeJsonParse'
 
 export type RoleWithPermissions = {
@@ -67,10 +69,21 @@ export const createRoleService = async (db: D1Database, name: string, descriptio
   return newRole.id
 }
 
+export type RoleChanges = {
+  name: string
+  description?: string
+  permissionIds?: number[]
+}
+
 /**
- * 編輯角色基本資料 (僅限：名稱與描述)
+ * 編輯角色名稱、描述與權限
  */
-export const updateRoleService = async (db: D1Database, id: string, name: string, description?: string, permissionIds?: number[]) => {
+export const updateRoleService = async (
+  db: D1Database,
+  actor: AuthUser,
+  id: string,
+  { name, description, permissionIds }: RoleChanges
+) => {
   const existingRole = await db.prepare('SELECT id FROM roles WHERE id = ?').bind(id).first();
   if (!existingRole) return null;
 
@@ -88,7 +101,7 @@ export const updateRoleService = async (db: D1Database, id: string, name: string
     }
   }
 
-  await db.batch(statements)
+  await batchKeepingAdmin(db, actor, statements)
 
   return { id }
 }
@@ -96,10 +109,12 @@ export const updateRoleService = async (db: D1Database, id: string, name: string
 /**
  * 移除角色
  */
-export const deleteRoleService = async (db: D1Database, id: string) => {
+export const deleteRoleService = async (db: D1Database, actor: AuthUser, id: string) => {
   // 依賴 D1 的 ON DELETE CASCADE 機制，自動清空 user_roles 與 role_permissions
-  const result = await db.prepare('DELETE FROM roles WHERE id = ? RETURNING id').bind(id).first();
-  return result
+  const [deleted] = await batchKeepingAdmin(db, actor, [
+    db.prepare('DELETE FROM roles WHERE id = ? RETURNING id').bind(id),
+  ])
+  return deleted.results[0] ?? null
 }
 
 

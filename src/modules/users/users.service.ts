@@ -1,5 +1,7 @@
 // Users 服務，負責使用者資料的 CRUD、角色綁定與密碼雜湊流程。
 import type { D1Database } from '@cloudflare/workers-types'
+import type { AuthUser } from '../../types'
+import { batchKeepingAdmin } from '../../utils/adminGuard'
 import { hashPassword } from '../../utils/crypto'
 import { safeJsonParse } from '../../utils/safeJsonParse'
 
@@ -72,10 +74,21 @@ export const createUserService = async (db: D1Database, email: string, password:
   }
 }
 
+export type UserChanges = {
+  isActive: number
+  password?: string
+  roleIds?: number[]
+}
+
 /**
  * 更新使用者基本資料（啟用狀態、密碼與角色）。
  */
-export const updateUserService = async (db: D1Database, id: string, isActive: number, password?: string, roleIds?: number[]) => {
+export const updateUserService = async (
+  db: D1Database,
+  actor: AuthUser,
+  id: string,
+  { isActive, password, roleIds }: UserChanges
+) => {
   const existing = await db.prepare('SELECT id FROM users WHERE id = ?').bind(id).first()
   if (!existing) {
     return null
@@ -96,9 +109,7 @@ export const updateUserService = async (db: D1Database, id: string, isActive: nu
     }
   }
 
-  if (statements.length > 0) {
-    await db.batch(statements)
-  }
+  await batchKeepingAdmin(db, actor, statements)
 
   return { id }
 }
@@ -106,9 +117,11 @@ export const updateUserService = async (db: D1Database, id: string, isActive: nu
 /**
  * 移除使用者，關聯資料由資料庫 CASCADE 清理。
  */
-export const deleteUserService = async (db: D1Database, id: string) => {
-  const result = await db.prepare('DELETE FROM users WHERE id = ? RETURNING id').bind(id).first()
-  return result
+export const deleteUserService = async (db: D1Database, actor: AuthUser, id: string) => {
+  const [deleted] = await batchKeepingAdmin(db, actor, [
+    db.prepare('DELETE FROM users WHERE id = ? RETURNING id').bind(id),
+  ])
+  return deleted.results[0] ?? null
 }
 
 const assignUserRolesService = async (db: D1Database, userId: string | number, roleIds: number[]) => {

@@ -13,8 +13,20 @@ import {
   createArticleService,
   updateArticleService,
   deleteArticleService,
-  type ArticlePayload
+  type ArticlePayload,
+  type PublishStatus
 } from './articles.service';
+
+const PUBLISH_STATUS_BY_QUERY = new Map<string, PublishStatus>([
+  ['0', 'draft'],
+  ['false', 'draft'],
+  ['1', 'published'],
+  ['true', 'published'],
+  ['all', 'all']
+]);
+
+// published_at 以字串比較大小，查詢條件必須和儲存格式一致 (YYYY-MM-DDTHH:MM:SS.sssZ)
+const toStoredTime = (value?: string) => (value ? new Date(value).toISOString() : undefined);
 
 /**
  * 取得已發布的文章/作品列表，支持分頁
@@ -27,22 +39,15 @@ export const getArticlesController = async (c: Context<AppEnv>) => {
     const type = c.req.query('type');
     const tag = c.req.query('tag');
 
-    // 無查看草稿權限時強制只查詢已發布文章；有權限時仍預設只查詢已發布文章。
+    // 無查看草稿權限時強制只查詢已發布文章；有權限時仍預設只查詢已發布文章，all 才包含草稿。
     const publishedQuery = c.req.query('is_published');
-    let published = 1;
+    let status: PublishStatus = 'published';
     if (canViewDrafts && publishedQuery !== undefined) {
-      const publishedValues: Record<string, number> = {
-        '0': 0,
-        '1': 1,
-        false: 0,
-        true: 1
-      };
-      const normalizedPublished = publishedValues[publishedQuery];
-
-      if (normalizedPublished === undefined) {
-        return fail(c, 400, 'BAD_REQUEST', 'is_published 必須為 0、1、false 或 true');
+      const requestedStatus = PUBLISH_STATUS_BY_QUERY.get(publishedQuery);
+      if (!requestedStatus) {
+        return fail(c, 400, 'BAD_REQUEST', 'is_published 必須為 0、1、false、true 或 all');
       }
-      published = normalizedPublished;
+      status = requestedStatus;
     }
 
     // 解析 pageSize 參數（每頁文章數，預設 10，最多 100）
@@ -65,7 +70,15 @@ export const getArticlesController = async (c: Context<AppEnv>) => {
     const offset = (page - 1) * pageSize;
 
     const db = c.env.DB;
-    const result = await getArticlesService(db, type, tag, published, pageSize, offset, startTime, endTime);
+    const result = await getArticlesService(db, {
+      type,
+      tag,
+      status,
+      limit: pageSize,
+      offset,
+      startTime: toStoredTime(startTime),
+      endTime: toStoredTime(endTime)
+    });
 
     return ok(c, { data: result });
   } catch (error: any) {

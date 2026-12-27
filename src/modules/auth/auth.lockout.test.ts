@@ -1,34 +1,16 @@
-// 專案未安裝 @types/node；僅測試使用 Node 內建模組，以 SQLite 模擬 D1
-// @ts-ignore
-import { readFileSync } from 'node:fs'
-// @ts-ignore
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createTestDb, type TestDb } from '../../testing/createTestDb'
+import { createTestEnv } from '../../testing/testApi'
 import { hashPassword } from '../../utils/crypto'
 import authApp from './auth.route'
 
-const schema = readFileSync('schema.sql', 'utf8')
 const EMAIL = 'owner@example.test'
 const PASSWORD = 'correct-password'
 const OWNER_IP = '203.0.113.10'
 const ATTACKER_IP = '198.51.100.7'
 
-// 以 SQLite 執行真正的 SQL，只模擬本流程用到的 D1 介面
-const createDb = () => {
-  const sqlite = new DatabaseSync(':memory:')
-  sqlite.exec(schema)
-  const prepare = (sql: string, args: unknown[] = []) => ({
-    bind: (...values: unknown[]) => prepare(sql, values),
-    all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
-    first: async () => sqlite.prepare(sql).get(...args) ?? null,
-    run: async () => sqlite.prepare(sql).run(...args),
-  })
-  const batch = (statements: ReturnType<typeof prepare>[]) => Promise.all(statements.map((s) => s.all()))
-  return { sqlite, binding: { prepare, batch } }
-}
-
 describe('login lockout', () => {
-  let db: ReturnType<typeof createDb>
+  let db: TestDb
 
   const login = (password: string, ip: string) =>
     authApp.request(
@@ -38,13 +20,7 @@ describe('login lockout', () => {
         headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': ip },
         body: JSON.stringify({ email: EMAIL, password }),
       },
-      {
-        DB: db.binding,
-        JWT_SECRET: 'test-secret',
-        JWT_ISSUER: 'issuer',
-        JWT_AUDIENCE: 'audience',
-        LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
-      },
+      createTestEnv(db),
     )
 
   const failTimes = async (times: number, ip: string) => {
@@ -56,7 +32,7 @@ describe('login lockout', () => {
   beforeEach(async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T00:00:00Z') })
-    db = createDb()
+    db = createTestDb()
     db.sqlite
       .prepare('INSERT INTO users (email, password_hash) VALUES (?, ?)')
       .run(EMAIL, await hashPassword(PASSWORD))
@@ -99,5 +75,12 @@ describe('login lockout', () => {
     for (let i = 1; i <= 5; i++) await login('wrong-password', `2001:db8:0:1::${i}`)
     expect((await login(PASSWORD, '2001:db8::1:aaaa:bbbb:cccc:dddd')).status).toBe(423)
     expect((await login(PASSWORD, '2001:db8:0:2::1')).status).toBe(200)
+  })
+
+  it('keeps the session valid for 12 hours from login, whatever the time of day', async () => {
+    vi.setSystemTime(new Date('2026-01-01T15:59:00Z')) // 台灣時間 23:59
+    const cookies = (await login(PASSWORD, OWNER_IP)).headers.getSetCookie()
+    expect(cookies).toHaveLength(2)
+    expect(cookies.every((cookie) => cookie.includes('Max-Age=43200'))).toBe(true)
   })
 })

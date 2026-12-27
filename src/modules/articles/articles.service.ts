@@ -22,6 +22,18 @@ export interface GalleryImagePayload {
   sort_order?: number;
 }
 
+export type PublishStatus = 'published' | 'draft' | 'all';
+
+export interface ArticleListQuery {
+  type?: string;
+  tag?: string;
+  status: PublishStatus;
+  limit: number;
+  offset: number;
+  startTime?: string;
+  endTime?: string;
+}
+
 const getArticleGalleryImagesStmt = (db: D1Database, articleId: number | string) => {
   return db.prepare(`
     SELECT url, label, sort_order
@@ -41,21 +53,15 @@ const getArticleGalleryImages = async (db: D1Database, articleId: number | strin
  */
 export const getArticlesService = async (
   db: D1Database,
-  type?: string,
-  tag?: string,
-  isPublished?: number,
-  limit: number = 10,
-  offset: number = 0,
-  startTime?: string,
-  endTime?: string
+  { type, tag, status, limit, offset, startTime, endTime }: ArticleListQuery
 ) => {
   // 1. 組裝基礎時間與發布狀態條件 (供分類統計共用)
   let baseWhere = `WHERE 1=1`;
   const baseParams: (string | number)[] = [];
 
-  if (isPublished !== undefined) {
+  if (status !== 'all') {
     baseWhere += ` AND a.is_published = ?`;
-    baseParams.push(isPublished);
+    baseParams.push(status === 'published' ? 1 : 0);
   }
   if (startTime) {
     baseWhere += ` AND a.published_at >= ?`;
@@ -89,6 +95,11 @@ export const getArticlesService = async (
     articlesParams.push(tag);
   }
 
+  // 列表可能包含草稿時，尚未發布的文章排在最前面，避免被擠到後面的分頁
+  const orderBy = status === 'published'
+    ? 'a.published_at DESC, a.id DESC'
+    : 'a.published_at IS NOT NULL, a.published_at DESC, a.updated_at DESC, a.id DESC';
+
   const safeLimit = Math.max(1, Math.min(limit, 100));
   const safeOffset = Math.max(0, offset);
 
@@ -103,7 +114,7 @@ export const getArticlesService = async (
            ), '[]') as tags
     FROM articles a
     ${articlesWhere}
-    ORDER BY a.published_at DESC
+    ORDER BY ${orderBy}
     LIMIT ? OFFSET ?
   `;
 
@@ -343,6 +354,7 @@ export const updateArticleService = async (db: D1Database, id: string, payload: 
   }
 
   const isPublished = payload.is_published ? 1 : 0;
+  const publishedAt = new Date().toISOString();
   const statements: D1PreparedStatement[] = [];
 
   // 2. 更新文章本體 (Batch 第 0 筆)
@@ -352,7 +364,7 @@ export const updateArticleService = async (db: D1Database, id: string, payload: 
       SET slug = ?, title = ?, type = ?, cover_image = ?, excerpt = ?, content = ?, 
           github_url = ?, demo_url = ?, is_published = ?,
           published_at = CASE 
-              WHEN ? = 1 AND published_at IS NULL THEN CURRENT_TIMESTAMP
+              WHEN ? = 1 AND published_at IS NULL THEN ?
               WHEN ? = 0 THEN NULL
               ELSE published_at 
           END,
@@ -370,6 +382,7 @@ export const updateArticleService = async (db: D1Database, id: string, payload: 
       payload.demo_url || null,
       isPublished,
       isPublished,
+      publishedAt,
       isPublished,
       id
     )

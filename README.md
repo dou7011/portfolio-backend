@@ -65,16 +65,21 @@ portfolio-backend/
 │   │   │   ├── users.route.ts             # 使用者路由
 │   │   │   └── users.service.ts           # 使用者 CRUD 邏輯
 │   │   └── ...
+│   ├── testing/                           # 測試共用工具（SQLite 模擬 D1、登入請求）
 │   ├── utils/                             # 共用工具函式
+│   │   ├── adminGuard.ts                  # 避免移除自己或最後一位管理員的權限
 │   │   ├── crypto.ts                      # 密碼與雜湊工具
+│   │   ├── isHttpUrl.ts                   # 網址格式檢查
 │   │   ├── logger.ts                      # 統一錯誤記錄
 │   │   ├── loginSource.ts                 # 登入限流與鎖定共用的來源識別
+│   │   ├── parseJsonBody.ts               # JSON 請求內容解析
 │   │   ├── response.ts                    # 統一成功/錯誤回應
 │   │   └── safeJsonParse.ts               # 安全 JSON 解析
 │   ├── index.ts                           # Hono app 入口與全域 CORS 設定
 │   ├── types.ts                           # Cloudflare bindings 與 AppEnv 定義
 │   └── ...
 ├── .gitignore                             # Git 忽略規則
+├── .node-version                          # 本機與 Cloudflare 建置使用的 Node.js 版本
 ├── .dev.vars                              # 本機環境變數（未提交）
 ├── package.json                           # 專案腳本與依賴
 ├── README.md                              # 專案說明文件
@@ -103,6 +108,8 @@ portfolio-backend/
 ## 本機開發
 
 ### 1. 安裝依賴
+
+需要 Node.js 22.19 以上（Wrangler 的最低需求）；`.node-version` 指定 24，Cloudflare Workers Builds 也會依此選用版本。
 
 ```bash
 npm install
@@ -191,8 +198,21 @@ npx wrangler d1 execute portfolio-db --local --file=./migrations/0001_add_login_
 npx wrangler d1 execute portfolio-db --remote --file=./migrations/0001_add_login_attempts.sql
 ```
 
+`0002_normalize_published_at.sql` 把舊文章的發布時間統一成同一種格式，否則日期篩選會漏掉文章。請在**部署新版後**執行，避免舊版程式又寫入舊格式；重複執行不會改變已轉換的資料：
+
+```bash
+npx wrangler d1 execute portfolio-db --local --file=./migrations/0002_normalize_published_at.sql
+```
+
+```bash
+npx wrangler d1 execute portfolio-db --remote --file=./migrations/0002_normalize_published_at.sql
+```
+
 ### 登入安全防護
 
+- **登入效期**：登入後 12 小時。
+- **管理員保護**：不能刪除或停用自己的帳號；修改使用者或角色後，如果自己會失去管理權限，或不再有啟用中的管理員（同時具備 `users:write` 與 `roles:write`），變更會全部取消並回傳 `409 CONFLICT`。
+- **對外網址**：`wrangler.jsonc` 已關閉 `workers.dev` 與預覽網址，只透過自訂網域提供服務。
 - **來源 IP 速率限制**：`POST /api/auth/login` 使用 Cloudflare Rate Limiting binding，依 `cf-connecting-ip` 辨識來源 IP（IPv6 取 /64 網段），每個來源每 60 秒最多 5 次；超過限制回傳 HTTP `429` 與 `TOO_MANY_REQUESTS`。無法取得來源 IP 時使用 `unknown-ip` 作為 key。
 - **登入鎖定**：同一來源對同一個啟用中的帳號連續登入失敗 5 次後，該來源鎖定 15 分鐘；其他來源仍可登入，避免他人故意輸錯密碼把帳號擁有者鎖在外面。鎖定期間回傳 HTTP `423`、錯誤碼 `ACCOUNT_LOCKED` 與剩餘分鐘數；鎖定到期或成功登入後重新計數。
 - **資料表**：失敗紀錄儲存在 `login_attempts`；`users.failed_login_attempts` 與 `users.locked_until` 已不再使用。停用帳號或不存在的 email 會回傳一般 `401 UNAUTHORIZED`，不會建立失敗紀錄。
@@ -231,7 +251,7 @@ npx wrangler d1 execute portfolio-db --remote --file=./migrations/0001_add_login
 | `PUT` | `/api/roles/:id` | 更新角色 |
 | `DELETE` | `/api/roles/:id` | 刪除角色 |
 | `GET` | `/api/permissions` | 取得權限列表 |
-| `GET` | `/api/articles` | 取得文章 / 作品列表；`is_published` 省略時預設為 `1`，具 `articles:write` 可查詢 `0`、`1`、`false`、`true`（支持分頁） |
+| `GET` | `/api/articles` | 取得文章 / 作品列表；`is_published` 省略時預設為 `1`，具 `articles:write` 可查詢 `0`、`1`、`false`、`true`、`all`（支持分頁） |
 | `GET` | `/api/articles/:slug` | 公開讀取已發布文章；可選 cookie 認證，具 `articles:write` 可讀草稿 |
 | `POST` | `/api/articles` | 建立文章 / 作品 |
 | `PUT` | `/api/articles/:id` | 更新文章 / 作品 |
@@ -270,7 +290,7 @@ npx wrangler d1 execute portfolio-db --remote --file=./migrations/0001_add_login
 - CORS 依 `ALLOWED_ORIGINS` 白名單限制來源。
 - 不要將 `.dev.vars` 或實際機密提交至版本控制。
 - `npm run deploy` 只部署 Worker，不會自動執行 D1 schema 或 seed。
-- `GET /api/articles` 與 `GET /api/articles/:slug` 可匿名讀取已發布內容；帶有效 auth cookie 且具備 `articles:write` 權限時，可查詢草稿。文章列表的 `is_published` 可使用 `0`、`1`、`false`、`true`，省略時預設為 `1`；無此權限時固定為 `1`。若請求帶有無效 auth cookie，optional auth 仍會回傳 `401`。
+- `GET /api/articles` 與 `GET /api/articles/:slug` 可匿名讀取已發布內容；帶有效 auth cookie 且具備 `articles:write` 權限時，可查詢草稿。文章列表的 `is_published` 可使用 `0`、`1`、`false`、`true`、`all`，省略時預設為 `1`；無此權限時固定為 `1`。若請求帶有無效 auth cookie，optional auth 仍會回傳 `401`。
 - `POST /api/upload` 需要登入、`articles:write` 權限與 `X-CSRF-Token`；請使用 `multipart/form-data`，圖片檔案欄位名稱固定為 `image`。上傳成功後會回傳圖片 `url`。
 - 受保護 API 使用 `portfolio_auth` HttpOnly cookie；除了 login／logout 外，前端寫入請求也必須帶 `X-CSRF-Token`，其值需等於 `portfolio_csrf` cookie。不要把 JWT 讀入 `localStorage` 或手動放入 `Authorization` header。
 

@@ -4,6 +4,9 @@
   "name": "portfolio-backend",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-18",
+  // 只透過 api.hotailin.com 對外服務；備用網址會繞過該網域的防火牆規則
+  "workers_dev": false,
+  "preview_urls": false,
   "d1_databases": [
     {
       "binding": "DB",
