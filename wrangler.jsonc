@@ -4,6 +4,10 @@
   "name": "portfolio-backend",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-18",
+  // 部署前先跑測試，沒通過就不會上線；本機的 wrangler dev 不受影響
+  "build": {
+    "command": "[ \"$WRANGLER_COMMAND\" = dev ] || npm test"
+  },
   // 只透過 api.hotailin.com 對外服務；備用網址會繞過該網域的防火牆規則
   "workers_dev": false,
   "preview_urls": false,

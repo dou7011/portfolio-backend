@@ -171,6 +171,8 @@ http://localhost:8787
 
 ## 部署到 Cloudflare
 
+每次部署前都會先執行測試（`wrangler.jsonc` 的 `build.command`），沒通過就不會部署；推送到 `main` 的自動部署也一樣。
+
 第一次部署或資料庫尚未初始化時，依序執行：
 
 ```bash
